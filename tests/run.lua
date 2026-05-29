@@ -41,6 +41,7 @@ require('tests/test_spec_minimum_entries')
 require('tests/test_unique_dedup_by_name')
 require('tests/test_slot2_only_items')
 require('tests/test_empty_objective')
+require('tests/test_overrides')
 
 -- MED-9..LOW-5 failing-tests-first
 require('tests/test_move_speed_max_not_sum')

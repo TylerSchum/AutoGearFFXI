@@ -6,4 +6,5 @@ return {
   last_zone = nil,
   last_status_id = nil,
   in_combat = false,
+  settings = nil,   -- populated at addon load via settings.load()
 }
