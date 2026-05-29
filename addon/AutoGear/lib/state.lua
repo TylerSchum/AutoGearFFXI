@@ -1,0 +1,9 @@
+return {
+  last_scan = nil,
+  inventory_hash = nil,
+  scan_count = 0,
+  auto_regen = true,
+  last_zone = nil,
+  last_status_id = nil,
+  in_combat = false,
+}

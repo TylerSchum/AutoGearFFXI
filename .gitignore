@@ -1,0 +1,40 @@
+# --- Build pipeline cache ---------------------------------------------------
+# .cache holds the LSB SQL dumps and the per-page wiki text we scraped to
+# generate items_lsb.lua / items_wiki.lua. Bulky (~30MB) and regenerable
+# from scripts/. The *.lua outputs ARE committed (load-bearing at runtime);
+# only their raw inputs are excluded.
+.cache/
+
+# --- Generated sidecar gear files ------------------------------------------
+# AutoGear writes <Char>_<JOB>_autogear_sets.lua next to GearSwap files.
+# These are per-character, per-inventory output — never commit.
+*_autogear_sets.lua
+
+# --- Logs -------------------------------------------------------------------
+*.log
+
+# --- Lua / LuaJIT artifacts -------------------------------------------------
+*.luac
+luac.out
+
+# --- Python (build scripts) -------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Editor / IDE ----------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# --- Windows -------------------------------------------------------------
+*.lnk
+desktop.ini
+
+# --- Local-only Claude Code state ------------------------------------------
+.claude/
