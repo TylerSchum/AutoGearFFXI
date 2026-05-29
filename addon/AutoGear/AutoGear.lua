@@ -28,7 +28,12 @@ local jobs     = require('lib/jobs')
 local profiles = require('lib/profiles')
 local jobfile  = require('lib/jobfile')
 local state    = require('lib/state')
+local settings = require('lib/settings')
 local logmsg   = require('lib/logmsg')
+
+-- Load persisted user settings (gear locks/excludes/min/prefer overrides).
+state.settings = settings.load()
+state.settings.overrides = state.settings.overrides or {}
 
 local function cmd_status()
   local p = windower.ffxi.get_player()
@@ -182,6 +187,257 @@ local function cmd_auto(arg)
   else logmsg.info('auto = %s (on|off to toggle)', tostring(state.auto_regen)) end
 end
 
+-- ── Override commands ──────────────────────────────────────────────────────
+-- Each mutates state.settings.overrides then persists via settings.save().
+
+local function ov()
+  state.settings.overrides = state.settings.overrides or {}
+  return state.settings.overrides
+end
+
+local function save_overrides()
+  local ok, err = settings.save(state.settings)
+  if not ok then logmsg.warn('settings save failed: %s', tostring(err)) end
+end
+
+-- //ag lock <slot> <item name...>
+local function cmd_lock(slot, ...)
+  local name = table.concat({...}, ' ')
+  if not slot or name == '' then
+    logmsg.info('usage: //ag lock <slot> <item name>'); return
+  end
+  local o = ov()
+  o.lock = o.lock or {}
+  o.lock[slot:lower()] = name:lower()
+  save_overrides()
+  logmsg.info('locked %s = %s', slot:lower(), name:lower())
+end
+
+-- //ag unlock <slot>
+local function cmd_unlock(slot)
+  if not slot then logmsg.info('usage: //ag unlock <slot>'); return end
+  local o = ov()
+  if o.lock then o.lock[slot:lower()] = nil end
+  save_overrides()
+  logmsg.info('unlocked %s', slot:lower())
+end
+
+-- //ag exclude <item name...>
+local function cmd_exclude(...)
+  local name = table.concat({...}, ' '):lower()
+  if name == '' then logmsg.info('usage: //ag exclude <item name>'); return end
+  local o = ov()
+  o.exclude = o.exclude or {}
+  for _, n in ipairs(o.exclude) do
+    if n == name then logmsg.info('already excluded: %s', name); return end
+  end
+  o.exclude[#o.exclude + 1] = name
+  save_overrides()
+  logmsg.info('excluded %s', name)
+end
+
+-- //ag include <item name...>  (removes from exclude list)
+local function cmd_include(...)
+  local name = table.concat({...}, ' '):lower()
+  if name == '' then logmsg.info('usage: //ag include <item name>'); return end
+  local o = ov()
+  local kept = {}
+  local removed = false
+  for _, n in ipairs(o.exclude or {}) do
+    if n == name then removed = true else kept[#kept + 1] = n end
+  end
+  o.exclude = kept
+  save_overrides()
+  logmsg.info(removed and ('included (un-excluded) %s'):format(name)
+                       or ('not in exclude list: %s'):format(name))
+end
+
+-- //ag min <STAT> <value>   |   //ag min clear <STAT>
+local function cmd_min(stat, value)
+  if not stat then logmsg.info('usage: //ag min <STAT> <value> | //ag min clear <STAT>'); return end
+  local o = ov()
+  if stat:lower() == 'clear' then
+    local key = value and value:upper()
+    if not key then logmsg.info('usage: //ag min clear <STAT>'); return end
+    if o.min then o.min[key] = nil end
+    save_overrides()
+    logmsg.info('cleared min %s', key)
+    return
+  end
+  local num = tonumber(value)
+  if not num then logmsg.info('usage: //ag min <STAT> <value>'); return end
+  o.min = o.min or {}
+  o.min[stat:upper()] = num
+  save_overrides()
+  logmsg.info('min %s = %s', stat:upper(), tostring(num))
+end
+
+-- //ag prefer <STAT> <weight>   |   //ag prefer clear <STAT>
+local function cmd_prefer(stat, value)
+  if not stat then logmsg.info('usage: //ag prefer <STAT> <weight> | //ag prefer clear <STAT>'); return end
+  local o = ov()
+  if stat:lower() == 'clear' then
+    local key = value and value:upper()
+    if not key then logmsg.info('usage: //ag prefer clear <STAT>'); return end
+    if o.prefer then o.prefer[key] = nil end
+    save_overrides()
+    logmsg.info('cleared prefer %s', key)
+    return
+  end
+  local num = tonumber(value)
+  if not num then logmsg.info('usage: //ag prefer <STAT> <weight>'); return end
+  o.prefer = o.prefer or {}
+  o.prefer[stat:upper()] = num
+  save_overrides()
+  logmsg.info('prefer %s += %s', stat:upper(), tostring(num))
+end
+
+-- ── Bank Upgrade Suggestions ───────────────────────────────────────────────
+-- Scan non-active storage and surface gear that would improve current sets.
+-- The fancy clickable on-screen window is a LATER in-game-only layer — for
+-- now we produce structured state.last_suggestions data + chat output.
+
+local suggest = require('lib/suggest')
+
+local function suppressed_list()
+  state.settings.suppressed = state.settings.suppressed or {}
+  return state.settings.suppressed
+end
+
+local function save_settings()
+  local ok, err = settings.save(state.settings)
+  if not ok then logmsg.warn('settings save failed: %s', tostring(err)) end
+end
+
+-- Compute the current job's suggestions. Returns (suggestions, err). Pure
+-- aside from scanning windower; safe to call from commands and events.
+local function compute_suggestions(job_arg)
+  local pinfo, perr = build.get_player_info()
+  if not pinfo then return nil, perr end
+  local job_short = (job_arg and job_arg:upper()) or pinfo.job
+  local spec = jobs.spec(job_short)
+  if not spec then return nil, ('job %s not supported'):format(job_short) end
+
+  -- Active (equippable) scan: reuse cached if present.
+  if not state.last_scan then
+    local scan, serr = scanner.scan()
+    if not scan then return nil, 'scan failed: '..(serr or '?') end
+    state.last_scan = scan
+    state.inventory_hash = scan.hash
+  end
+  local bank, berr = scanner.scan_bank()
+  if not bank then return nil, 'bank scan failed: '..(berr or '?') end
+
+  local items_db = require('data/items_merged')
+  local stats    = require('data/stats')
+  local overlay  = require('lib/stat_overlay')
+  local ctx = {
+    job = job_short, level = pinfo.level,
+    sub_job = pinfo.sub_job, sub_level = pinfo.sub_level,
+    items_db = items_db, stats_keys = stats,
+    scan = state.last_scan.items, overlay = overlay,
+  }
+  local prepared = build.prepared_entries(state, pinfo, spec, ctx)
+  local sugg = suggest.find_upgrades(ctx, prepared, bank.items,
+    { suppressed = suppressed_list() })
+  return sugg
+end
+
+-- Pretty-print a stat-delta map, sorted, compact.
+local function fmt_delta(delta)
+  local parts = {}
+  for k, v in pairs(delta or {}) do
+    parts[#parts + 1] = ('%s%+g'):format(k, v)
+  end
+  table.sort(parts)
+  return #parts > 0 and table.concat(parts, ' ') or '(no stat delta)'
+end
+
+local function print_suggestions(sugg)
+  if not sugg or #sugg == 0 then
+    logmsg.info('no bank upgrades found')
+    return
+  end
+  logmsg.info('=== %d bank upgrade%s ===', #sugg, #sugg == 1 and '' or 's')
+  for _, s in ipairs(sugg) do
+    logmsg.info('%s  [%s]  score%+.3f', s.name, s.bag, s.score_delta)
+    for _, imp in ipairs(s.improves) do
+      local repl = imp.replaces and imp.replaces.name or '(empty)'
+      logmsg.info('   %s %s: replaces %s — %s', imp.set_path, imp.slot, repl, fmt_delta(imp.delta))
+    end
+    logmsg.info('   action: move from %s to Wardrobe', s.bag)
+  end
+end
+
+-- //ag suggest [JOB]  (alias //ag bank) — scan bank + report upgrades.
+local function cmd_suggest(job_arg)
+  local sugg, err = compute_suggestions(job_arg)
+  if not sugg then logmsg.warn('suggest failed: %s', tostring(err)); return end
+  state.last_suggestions = sugg
+  print_suggestions(sugg)
+end
+
+-- //ag suggestions  — reprint the last stored suggestions.
+local function cmd_suggestions()
+  if not state.last_suggestions then
+    logmsg.info('no suggestions yet — //ag suggest')
+    return
+  end
+  print_suggestions(state.last_suggestions)
+end
+
+-- //ag suppress <item name...>  |  //ag suppress clear
+local function cmd_suppress(...)
+  local args = {...}
+  local name = table.concat(args, ' ')
+  if name == '' then logmsg.info('usage: //ag suppress <item> | //ag suppress clear'); return end
+  if name:lower() == 'clear' then
+    state.settings.suppressed = {}
+    save_settings()
+    logmsg.info('cleared all suppressed items')
+    return
+  end
+  local key = name:lower()
+  local list = suppressed_list()
+  for _, n in ipairs(list) do
+    if n == key then logmsg.info('already suppressed: %s', key); return end
+  end
+  list[#list + 1] = key
+  save_settings()
+  logmsg.info('suppressed %s (won\'t appear in suggestions)', key)
+end
+
+-- //ag unsuppress <item name...>
+local function cmd_unsuppress(...)
+  local name = table.concat({...}, ' '):lower()
+  if name == '' then logmsg.info('usage: //ag unsuppress <item>'); return end
+  local kept, removed = {}, false
+  for _, n in ipairs(suppressed_list()) do
+    if n == name then removed = true else kept[#kept + 1] = n end
+  end
+  state.settings.suppressed = kept
+  save_settings()
+  logmsg.info(removed and ('unsuppressed %s'):format(name)
+                       or ('not suppressed: %s'):format(name))
+end
+
+-- //ag overrides  — print current overrides readably
+local function cmd_overrides()
+  local o = ov()
+  logmsg.info('=== overrides ===')
+  local function fmt_map(label, t, sep)
+    local parts = {}
+    for k, v in pairs(t or {}) do parts[#parts + 1] = k..sep..tostring(v) end
+    table.sort(parts)
+    logmsg.info('  %s: %s', label, #parts > 0 and table.concat(parts, ', ') or '(none)')
+  end
+  logmsg.info('  exclude: %s', (o.exclude and #o.exclude > 0)
+                and table.concat(o.exclude, ', ') or '(none)')
+  fmt_map('lock', o.lock, ' = ')
+  fmt_map('min', o.min, ' = ')
+  fmt_map('prefer', o.prefer, ' += ')
+end
+
 local function cmd_help()
   logmsg.info('//ag status         player + scan state')
   logmsg.info('//ag scan           rescan inventory now')
@@ -191,6 +447,17 @@ local function cmd_help()
   logmsg.info('//ag jobs           list supported jobs')
   logmsg.info('//ag profiles       list available profiles')
   logmsg.info('//ag auto [on|off]  toggle auto regen on inventory/job events')
+  logmsg.info('//ag lock <slot> <item>     force an item into a slot')
+  logmsg.info('//ag unlock <slot>          remove a slot lock')
+  logmsg.info('//ag exclude <item>         never equip this item')
+  logmsg.info('//ag include <item>         un-exclude an item')
+  logmsg.info('//ag min <STAT> <value>     set a constraint floor (min clear <STAT>)')
+  logmsg.info('//ag prefer <STAT> <weight> add objective weight (prefer clear <STAT>)')
+  logmsg.info('//ag overrides              show current overrides')
+  logmsg.info('//ag suggest [JOB]  scan bank for gear upgrades (alias: bank)')
+  logmsg.info('//ag suggestions    reprint last bank-upgrade results')
+  logmsg.info('//ag suppress <item>        never suggest this bank item (suppress clear)')
+  logmsg.info('//ag unsuppress <item>      re-allow a suppressed item')
   logmsg.info('//ag reload         reload this addon')
 end
 
@@ -206,6 +473,18 @@ local dispatch = {
   auto     = cmd_auto,
   debug    = cmd_debug,
   augdump  = cmd_augdump,
+  lock      = cmd_lock,
+  unlock    = cmd_unlock,
+  exclude   = cmd_exclude,
+  include   = cmd_include,
+  min       = cmd_min,
+  prefer    = cmd_prefer,
+  overrides = cmd_overrides,
+  suggest     = cmd_suggest,
+  bank        = cmd_suggest,
+  suggestions = cmd_suggestions,
+  suppress    = cmd_suppress,
+  unsuppress  = cmd_unsuppress,
   help     = cmd_help,
   reload   = function() windower.send_command('lua reload AutoGear') end,
 }

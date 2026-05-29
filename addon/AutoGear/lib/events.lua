@@ -6,6 +6,7 @@
 
 local build  = require('lib/build')
 local scanner = require('lib/scanner')
+local suggest = require('lib/suggest')
 local logmsg = require('lib/logmsg')
 
 local M = {}
@@ -14,6 +15,11 @@ local DEBOUNCE_MS = 250
 
 local pending = false
 local last_kick = 0
+
+-- Bank-suggestion debounce state (separate from the regen debounce so a job
+-- change can regen sets AND scan the bank without one starving the other).
+local sugg_pending = false
+local sugg_last_kick = 0
 
 local function ms_now()
   return os.clock() * 1000
@@ -50,6 +56,65 @@ local function kick(state, reason)
   end)
 end
 
+-- Bank-suggestion kicker. On job/subjob/level events, debounce then scan the
+-- bank, run find_upgrades against the current job's prepared sets, store the
+-- structured result in state.last_suggestions, and surface a SHORT chat
+-- notification ("N bank upgrades found — //ag suggest"). Guards so it no-ops
+-- without windower/settings. The fancy clickable on-screen overlay is a
+-- follow-up in-game-only layer (NOT built here).
+local function run_bank_suggestions(state, reason)
+  if not (_G.windower and windower.ffxi and windower.ffxi.get_player) then return end
+  local pinfo = build.get_player_info()
+  if not pinfo then return end
+  local jobs = require('lib/jobs')
+  local spec = jobs.spec(pinfo.job)
+  if not spec then return end
+
+  local bank, berr = scanner.scan_bank()
+  if not bank then logmsg.warn('bank scan failed: %s', tostring(berr)); return end
+
+  -- Active scan: use cached if present, else fresh.
+  local active = state.last_scan
+  if not active then
+    local s = scanner.scan()
+    if not s then return end
+    active = s
+    state.last_scan = s
+    state.inventory_hash = s.hash
+  end
+
+  local items_db = require('data/items_merged')
+  local stats    = require('data/stats')
+  local overlay  = require('lib/stat_overlay')
+  local ctx = {
+    job = pinfo.job, level = pinfo.level,
+    sub_job = pinfo.sub_job, sub_level = pinfo.sub_level,
+    items_db = items_db, stats_keys = stats,
+    scan = active.items, overlay = overlay,
+  }
+  local prepared = build.prepared_entries(state, pinfo, spec, ctx)
+  local suppressed = state.settings and state.settings.suppressed or {}
+  local sugg = suggest.find_upgrades(ctx, prepared, bank.items, { suppressed = suppressed })
+  state.last_suggestions = sugg
+  if #sugg > 0 then
+    logmsg.info('%d bank upgrade%s found (%s) — //ag suggest', #sugg, #sugg == 1 and '' or 's', reason)
+  end
+end
+
+local function suggest_kick(state, reason)
+  sugg_last_kick = ms_now()
+  if sugg_pending then return end
+  sugg_pending = true
+  local handler_id
+  handler_id = windower.register_event('prerender', function()
+    if ms_now() - sugg_last_kick < DEBOUNCE_MS then return end
+    sugg_pending = false
+    windower.unregister_event(handler_id)
+    local ok, err = pcall(run_bank_suggestions, state, reason)
+    if not ok then logmsg.warn('bank suggestions failed: %s', tostring(err)) end
+  end)
+end
+
 local function safe_register(event_name, handler)
   local ok, err = pcall(windower.register_event, event_name, handler)
   if not ok then
@@ -69,6 +134,20 @@ function M.install(state, opts)
 
   safe_register('job change', function(main_job, main_lvl)
     kick(state, ('job:%s'):format(tostring(main_job)))
+    suggest_kick(state, 'job change')
+  end)
+
+  -- Sub-job change. Windower fires 'job change' for both main and sub on most
+  -- versions, but register a dedicated handler too for versions that split
+  -- them. Both feed the debounced suggestion kicker (deduped by debounce).
+  safe_register('sub job change', function(sub_job, sub_lvl)
+    suggest_kick(state, 'subjob change')
+  end)
+
+  -- Level up: a higher level unlocks gear that was previously level-gated, so
+  -- re-scan the bank for newly-usable upgrades.
+  safe_register('level up', function(new_level)
+    suggest_kick(state, 'level up')
   end)
 
   -- Zone change: log and update state.last_zone. Future use: city/field
