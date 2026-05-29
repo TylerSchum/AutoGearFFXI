@@ -16,6 +16,19 @@ local EQUIPPABLE_BAGS = {
   wardrobe8  = true,
 }
 
+-- Non-active storages scanned for Bank Upgrade Suggestions. These are NOT
+-- read by the hot-path M.scan() (equippable-only); only M.scan_bank() reads
+-- them. Keys match Windower's windower.ffxi.get_items() table keys.
+local BANK_BAGS = {
+  safe    = true,
+  safe2   = true,
+  storage = true,
+  locker  = true,
+  satchel = true,
+  sack    = true,
+  case    = true,
+}
+
 local function decode_augments(item)
   if not item or not item.extdata then return {} end
   local ok, decoded = pcall(extdata.decode, item)
@@ -37,36 +50,47 @@ local function hash_string(s)
   return ('%08x'):format(h)
 end
 
-function M.scan()
+-- Build the owned-item record for a single get_items() bag slot. Shared by
+-- the equippable scan and the bank scan so both emit the SAME record shape.
+local function make_record(it, bag_name, i)
+  local rec = res.items[it.id]
+  local augments = decode_augments(it)
+  return {
+    id        = it.id,
+    name      = rec and (rec.en or rec.name) or ('item_'..tostring(it.id)),
+    slot_mask = rec and rec.slots or 0,
+    level     = rec and rec.level or 0,
+    jobs_mask = rec and rec.jobs or 0,
+    bag       = bag_name,
+    bag_slot  = it.slot or i,
+    count     = it.count or 1,
+    augments  = augments,
+  }, augments
+end
+
+-- Scan an arbitrary set of bags (a name→true map) from a get_items() result.
+-- Returns a scan result table { items, equippable_count, bag_count, hash,
+-- scanned_at }. `equippable_count` is just the item count for whichever bag
+-- set was scanned (kept named for backward compatibility).
+local function scan_bags(bag_set)
   local items = windower.ffxi.get_items()
   if not items then return nil, 'get_items returned nil' end
 
   local owned = {}
-  local equippable_count = 0
+  local count = 0
   local bag_count = 0
   local hash_parts = {}
 
-  for bag_name, _ in pairs(EQUIPPABLE_BAGS) do
+  for bag_name, _ in pairs(bag_set) do
     local bag = items[bag_name]
     if bag and type(bag) == 'table' then
       bag_count = bag_count + 1
       for i = 1, 80 do
         local it = bag[i]
         if it and type(it) == 'table' and it.id and it.id ~= 0 then
-          local rec = res.items[it.id]
-          local augments = decode_augments(it)
-          owned[#owned+1] = {
-            id        = it.id,
-            name      = rec and (rec.en or rec.name) or ('item_'..tostring(it.id)),
-            slot_mask = rec and rec.slots or 0,
-            level     = rec and rec.level or 0,
-            jobs_mask = rec and rec.jobs or 0,
-            bag       = bag_name,
-            bag_slot  = it.slot or i,
-            count     = it.count or 1,
-            augments  = augments,
-          }
-          equippable_count = equippable_count + 1
+          local record, augments = make_record(it, bag_name, i)
+          owned[#owned+1] = record
+          count = count + 1
           hash_parts[#hash_parts+1] = ('%d:%s:%s'):format(it.id, bag_name, table.concat(augments, '|'))
         end
       end
@@ -78,11 +102,24 @@ function M.scan()
 
   return {
     items = owned,
-    equippable_count = equippable_count,
+    equippable_count = count,
     bag_count = bag_count,
     hash = hash,
     scanned_at = os.time(),
   }
+end
+
+-- Hot path: equippable bags only (inventory + wardrobe1-8). Used by the
+-- set-regeneration pipeline. Bank bags are intentionally NOT scanned here.
+function M.scan()
+  return scan_bags(EQUIPPABLE_BAGS)
+end
+
+-- Bank Upgrade Suggestions: scan non-active storages (safe, safe2, storage,
+-- locker, satchel, sack, case). Same record shape as M.scan(), with `bag`
+-- tagged to the storage name. Off the hot path — only run on suggest events.
+function M.scan_bank()
+  return scan_bags(BANK_BAGS)
 end
 
 function M.dump(scan, path)
