@@ -438,12 +438,30 @@ local function cmd_overrides()
   fmt_map('prefer', o.prefer, ' += ')
 end
 
+-- ── Set-change diff recall ─────────────────────────────────────────────────
+-- //ag diff — print the most recent build's set-change diff (per-slot old→new
+-- changes + aggregated stat deltas + a count of unaffected sets). The
+-- interactive popup / accept / revert UI is a FUTURE in-game-only layer and is
+-- intentionally NOT built here — this command is chat-only recall.
+local diff = require('lib/diff')
+
+local function cmd_diff()
+  if not state.last_diff then
+    logmsg.info('no set diff yet — run //ag build first')
+    return
+  end
+  for _, line in ipairs(diff.describe(state.last_diff)) do
+    logmsg.info('%s', line)
+  end
+end
+
 local function cmd_help()
   logmsg.info('//ag status         player + scan state')
   logmsg.info('//ag scan           rescan inventory now')
   logmsg.info('//ag dump [path]    dump last scan to file')
   logmsg.info('//ag init [JOB]     create <Char>_<JOB>.lua stub for GearSwap')
   logmsg.info('//ag build [JOB]    regenerate sets (current job by default)')
+  logmsg.info('//ag diff           show last build\'s set changes + stat deltas')
   logmsg.info('//ag jobs           list supported jobs')
   logmsg.info('//ag profiles       list available profiles')
   logmsg.info('//ag auto [on|off]  toggle auto regen on inventory/job events')
@@ -467,6 +485,7 @@ local dispatch = {
   dump     = cmd_dump,
   build    = cmd_build,
   buildv   = cmd_buildv,
+  diff     = cmd_diff,
   init     = cmd_init,
   jobs     = cmd_jobs,
   profiles = cmd_profiles,

@@ -27,6 +27,10 @@ local SLOT_ORDER = {
   'back','waist','legs','feet',
 }
 
+-- Exposed so the diff engine (lib/diff) can iterate slots in the same
+-- canonical order for deterministic per-slot diffs without re-declaring it.
+M.SLOT_ORDER = SLOT_ORDER
+
 -- ── Lua-literal formatting ──────────────────────────────────────────────────
 
 local function quote_string(s)

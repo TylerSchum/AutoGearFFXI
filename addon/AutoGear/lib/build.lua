@@ -12,6 +12,7 @@ local stats        = require('data/stats')
 local subjob_merge = require('lib/subjob_merge')
 local dw           = require('lib/dw')
 local overrides    = require('lib/overrides')
+local diff         = require('lib/diff')
 local logmsg       = require('lib/logmsg')
 
 local M = {}
@@ -133,6 +134,17 @@ function M.build(state, opts)
   end
 
   logmsg.info('built %d sets for %s in %.0fms → %s', #emit_spec.sets, job_short, elapsed * 1000, final_path)
+
+  -- Set-change diff: compare this build's sets against the previous build's
+  -- and store the result on state for the //ag diff command + (future) in-game
+  -- popup. Nil-safe + non-fatal — a diff failure must NEVER break a build.
+  local diff_ok, diff_err = pcall(function()
+    state.last_diff = diff.diff_sets(state.last_emit_sets, emit_spec.sets, items_db, overlay)
+    state.last_emit_sets = emit_spec.sets
+  end)
+  if not diff_ok then
+    logmsg.warn('diff computation failed (non-fatal): %s', tostring(diff_err))
+  end
 
   -- Transparency: report any constraints we couldn't satisfy.
   for _, r in ipairs(relax_report) do
