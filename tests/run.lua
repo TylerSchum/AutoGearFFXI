@@ -55,6 +55,7 @@ require('tests/test_sub_dw_level_scaling')
 require('tests/test_tiebreak_no_gaming')
 require('tests/test_sa_ta_weights')
 require('tests/test_desc_parser')
+require('tests/test_engaged_tier_coverage')
 
 local ok = h.summary()
 os.exit(ok and 0 or 1)

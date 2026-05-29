@@ -126,6 +126,49 @@ local defaults = {
     },
   },
 
+  -- Highest accuracy tier ("AccMax"). Same offensive objective as high_acc
+  -- but a much higher ACC floor for heavily-evasive / capped-DEF targets.
+  ['tp.acc_max'] = {
+    set_type    = 'engaged',
+    constraints = {
+      HASTE = { max = 0.25 },
+      ACC   = { min = 550 },
+    },
+    objective = {
+      HASTE = 3.0,
+      ACC   = 0.005,   -- tiny tiebreak when multi-hit ties
+      DA    = 1.0,
+      TA    = 1.0,
+      STP   = 0.5,
+    },
+  },
+
+  -- Defensive hybrid engaged set. Keeps fighting (haste/multi-attack/acc
+  -- floor like attack_capped) but GUARANTEES a survivability floor via a
+  -- damage-taken constraint (PDT/MDT). Distinct from tp.attack_capped (no
+  -- DT) and from dt.default (full mitigation, zero offense). The small
+  -- negative DT/PDT objective weights bias toward DT gear among offensive
+  -- ties without letting mitigation override the offensive picks.
+  ['tp.hybrid'] = {
+    set_type    = 'engaged',
+    constraints = {
+      HASTE = { max = 0.25 },
+      ACC   = { min = 250 },
+      PDT   = { max = -0.25 },   -- at least 25% phys damage taken reduction
+      MDT   = { max = -0.10 },   -- at least 10% magic damage taken reduction
+    },
+    objective = {
+      HASTE = 3.0,
+      DA    = 1.0,
+      TA    = 1.0,
+      QA    = 1.0,
+      STP   = 0.5,
+      WSD   = 0.2,
+      DT    = -0.5,   -- mild defensive bias among offensive ties
+      PDT   = -0.3,
+    },
+  },
+
   -- Use this when attack is genuinely uncapped (low buff, low food).
   -- Most endgame players are above pdif cap so ATT is dead weight; this
   -- profile is for solo/no-food/early-content scenarios.
