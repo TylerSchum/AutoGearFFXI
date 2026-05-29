@@ -9,4 +9,6 @@ return {
   settings = nil,   -- populated at addon load via settings.load()
   last_diff = nil,       -- diff.diff_sets result from the most recent build
   last_emit_sets = nil,  -- previous build's emit_spec.sets (for next diff)
+  last_suggestions = nil,     -- most recent bank-upgrade suggestions
+  dismissed_suggestions = nil, -- session-only hidden suggestion item names
 }

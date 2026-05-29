@@ -304,6 +304,13 @@ local function suppressed_list()
   return state.settings.suppressed
 end
 
+-- Session-only "hide for now" list (NOT persisted — cleared on reload).
+-- Distinct from suppress, which persists across sessions.
+local function dismissed_list()
+  state.dismissed_suggestions = state.dismissed_suggestions or {}
+  return state.dismissed_suggestions
+end
+
 local function save_settings()
   local ok, err = settings.save(state.settings)
   if not ok then logmsg.warn('settings save failed: %s', tostring(err)) end
@@ -339,7 +346,7 @@ local function compute_suggestions(job_arg)
   }
   local prepared = build.prepared_entries(state, pinfo, spec, ctx)
   local sugg = suggest.find_upgrades(ctx, prepared, bank.items,
-    { suppressed = suppressed_list() })
+    { suppressed = suppressed_list(), dismissed = dismissed_list() })
   return sugg
 end
 
@@ -421,6 +428,26 @@ local function cmd_unsuppress(...)
                        or ('not suppressed: %s'):format(name))
 end
 
+-- //ag dismiss <item name...>  |  //ag dismiss clear
+-- Hide an item from suggestions for THIS session only (not persisted). For a
+-- permanent hide, use //ag suppress instead.
+local function cmd_dismiss(...)
+  local name = table.concat({...}, ' ')
+  if name == '' then logmsg.info('usage: //ag dismiss <item> | //ag dismiss clear'); return end
+  if name:lower() == 'clear' then
+    state.dismissed_suggestions = {}
+    logmsg.info('cleared dismissed items (this session)')
+    return
+  end
+  local key = name:lower()
+  local list = dismissed_list()
+  for _, n in ipairs(list) do
+    if n == key then logmsg.info('already dismissed: %s', key); return end
+  end
+  list[#list + 1] = key
+  logmsg.info('dismissed %s for this session (//ag suppress to hide permanently)', key)
+end
+
 -- //ag overrides  — print current overrides readably
 local function cmd_overrides()
   local o = ov()
@@ -476,6 +503,7 @@ local function cmd_help()
   logmsg.info('//ag suggestions    reprint last bank-upgrade results')
   logmsg.info('//ag suppress <item>        never suggest this bank item (suppress clear)')
   logmsg.info('//ag unsuppress <item>      re-allow a suppressed item')
+  logmsg.info('//ag dismiss <item>         hide a suggestion this session only (dismiss clear)')
   logmsg.info('//ag reload         reload this addon')
 end
 
@@ -504,6 +532,7 @@ local dispatch = {
   suggestions = cmd_suggestions,
   suppress    = cmd_suppress,
   unsuppress  = cmd_unsuppress,
+  dismiss     = cmd_dismiss,
   help     = cmd_help,
   reload   = function() windower.send_command('lua reload AutoGear') end,
 }

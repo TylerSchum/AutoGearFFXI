@@ -122,6 +122,43 @@ h.test('suppressed item filtered out even if strictly better', function()
   h.assert_eq(#sugg, 0, 'suppressed item must be dropped')
 end)
 
+h.test('dismissed item (session-only) filtered out like suppressed', function()
+  local equipped = fs.owned('Equipped Head', nil, 'wardrobe')
+  local bankbest = fs.owned('Bank Head',     nil, 'storage')
+  local db = fs.mock_db{
+    ['Equipped Head'] = fs.entry({'head'}, { HASTE = 0.04 }),
+    ['Bank Head']     = fs.entry({'head'}, { HASTE = 0.10 }),
+  }
+  local ctx = fs.ctx{ job='WAR', items_db=db, scan={ equipped } }
+  local sugg = suggest.find_upgrades(ctx, entries('sets.engaged', profile_obj('HASTE', 3.0)),
+    { bankbest }, { dismissed = { 'bank head' } })
+  h.assert_eq(#sugg, 0, 'dismissed item must be dropped')
+end)
+
+h.test('suppressed and dismissed are unioned (either hides the item)', function()
+  -- Distinct slots so both bank items can independently be suggested; the
+  -- filter (not slot competition) is what must drop them.
+  local eqHead  = fs.owned('Eq Head',  nil, 'wardrobe')
+  local eqHands = fs.owned('Eq Hands', nil, 'wardrobe')
+  local bankA   = fs.owned('Bank A', nil, 'storage')  -- head upgrade
+  local bankB   = fs.owned('Bank B', nil, 'safe')     -- hands upgrade
+  local db = fs.mock_db{
+    ['Eq Head']  = fs.entry({'head'},  { HASTE = 0.04 }),
+    ['Eq Hands'] = fs.entry({'hands'}, { HASTE = 0.04 }),
+    ['Bank A']   = fs.entry({'head'},  { HASTE = 0.10 }),
+    ['Bank B']   = fs.entry({'hands'}, { HASTE = 0.10 }),
+  }
+  local ctx = fs.ctx{ job='WAR', items_db=db, scan={ eqHead, eqHands } }
+  local prof = profile_obj('HASTE', 3.0)
+  -- Sanity: with no filtering both are suggested.
+  local base = suggest.find_upgrades(ctx, entries('sets.engaged', prof), { bankA, bankB }, {})
+  h.assert_eq(#base, 2, 'fixture: both bank items are upgrades in distinct slots')
+  -- A suppressed (persisted), B dismissed (session) → both hidden.
+  local sugg = suggest.find_upgrades(ctx, entries('sets.engaged', prof),
+    { bankA, bankB }, { suppressed = { 'bank a' }, dismissed = { ['bank b'] = true } })
+  h.assert_eq(#sugg, 0, 'both suppressed and dismissed items dropped')
+end)
+
 h.test('item that improves multiple sets → single aggregated suggestion', function()
   local eq_head = fs.owned('Equipped Head', nil, 'wardrobe')
   local bankbest = fs.owned('Bank Head', nil, 'storage')

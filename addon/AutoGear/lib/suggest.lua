@@ -18,7 +18,10 @@
 --   prepared_entries list of { path, profile } (dw-resolved + override-applied;
 --                    see build.prepared_entries).
 --   bank_items       list of owned records from bank bags.
---   opts.suppressed  list of lowercased names OR a set { name=true } to ignore.
+--   opts.suppressed  list of lowercased names OR a set { name=true } to ignore
+--                    (persisted across sessions).
+--   opts.dismissed   same forms; session-only "hide for now" — unioned with
+--                    suppressed (either one hides the item).
 --
 -- Result: one suggestion per bank item that improves >= 1 set:
 --   {
@@ -75,17 +78,22 @@ local function score_delta(objective, bank_stats, replaced_stats)
   return s
 end
 
--- Build the suppressed-name set (lowercased) from list or map form.
-local function build_suppressed(suppressed)
+-- Build a hidden-name set (lowercased) from one or more list/map sources.
+-- Accepts list form { 'name', ... } and map form { ['name'] = true }.
+local function build_hidden(...)
   local set = {}
-  if type(suppressed) ~= 'table' then return set end
-  -- List form: { 'name', ... }
-  for _, n in ipairs(suppressed) do
-    if type(n) == 'string' then set[n:lower()] = true end
-  end
-  -- Map form: { ['name'] = true }
-  for k, v in pairs(suppressed) do
-    if type(k) == 'string' and v then set[k:lower()] = true end
+  -- select() (not {...}/ipairs) so a nil source between non-nil ones is
+  -- tolerated rather than truncating iteration.
+  for i = 1, select('#', ...) do
+    local src = select(i, ...)
+    if type(src) == 'table' then
+      for _, n in ipairs(src) do
+        if type(n) == 'string' then set[n:lower()] = true end
+      end
+      for k, v in pairs(src) do
+        if type(k) == 'string' and v then set[k:lower()] = true end
+      end
+    end
   end
   return set
 end
@@ -99,7 +107,7 @@ function M.find_upgrades(ctx, prepared_entries, bank_items, opts)
 
   local solver = require('lib/solver')
 
-  local suppressed = build_suppressed(opts.suppressed)
+  local hidden = build_hidden(opts.suppressed, opts.dismissed)
 
   -- Set of bank-record identity keys, so we can tell whether an improved
   -- slot pick came from the bank pool vs the active pool.
@@ -135,7 +143,7 @@ function M.find_upgrades(ctx, prepared_entries, bank_items, opts)
         -- the baseline pick (different record or baseline empty).
         local differs = not base_item
           or base_item.id ~= imp_item.id or base_item.bag ~= imp_item.bag
-        if differs and not suppressed[(bank_item.name or ''):lower()] then
+        if differs and not hidden[(bank_item.name or ''):lower()] then
           local bstats = stats_of(ctx, bank_item)
           local rstats = stats_of(ctx, base_item)   -- {} when base_item nil
           local sd = score_delta(profile.objective, bstats, rstats)
